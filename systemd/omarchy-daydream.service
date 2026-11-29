@@ -1,0 +1,20 @@
+[Unit]
+Description=Daydream controller couch remote (omarchy-daydream)
+# Part of the graphical session, so commands mapped to buttons inherit
+# WAYLAND_DISPLAY / HYPRLAND_INSTANCE_SIGNATURE.
+PartOf=graphical-session.target
+After=graphical-session.target
+# Stop retrying after repeated quick failures (e.g. /dev/uinput not openable);
+# the status file keeps the reason for the bar widget.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=%h/.config/omarchy/plugins/smokinggnu83.daydream/daemon
+ExecStart=/usr/bin/python3 -m omarchy_daydream
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

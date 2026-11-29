@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "smokinggnu83.daydream",
+  "name": "Daydream Controller",
+  "version": "0.2.1",
+  "author": "SmokingGNU83",
+  "license": "MIT",
+  "description": "Use a Google Daydream controller as a couch remote. The bar icon shows connection and battery; its menu pairs the controller and edits pointer, scroll and button settings.",
+  "kinds": ["bar-widget"],
+  "activation": "on-demand",
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Daydream Controller",
+    "description": "Daydream controller status, pairing and button mappings",
+    "category": "Hardware",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

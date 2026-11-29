@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Launcher: run the omarchy_daydream CLI from the plugin checkout.
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+dir="$(dirname "$self")"
+PYTHONPATH="$dir/../daemon${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m omarchy_daydream.cli "$@"
