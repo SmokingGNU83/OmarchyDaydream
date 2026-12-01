@@ -82,9 +82,7 @@ install_from_checkout() {
   fi
   info "Installing commit $commit from $src"
   if plugin_installed; then
-    [[ -d $dest/.git ]] || die "$dest is not a git checkout; run uninstall.sh first, then this again"
-    run git -C "$dest" fetch --quiet "$src" HEAD
-    run git -C "$dest" checkout --quiet --detach FETCH_HEAD
+    replace_plugin_from "$src" "$commit"
   else
     run omarchy plugin add "$src" --enable --yes
     # Point the installed copy back at the clone's own upstream, so it does not
@@ -94,6 +92,37 @@ install_from_checkout() {
       run git -C "$dest" remote set-url origin "$url"
     fi
   fi
+}
+
+# Swap an installed plugin folder for a fresh clone of $src at $commit. A
+# fetch into the existing folder cannot work: a `git clone --depth 1` has
+# shallow roots, which git refuses to fetch into a full clone. The folder
+# keeps the id, so the bar placement and settings stay; the old folder's
+# origin is kept so `omarchy plugin update` still pulls from where it did.
+replace_plugin_from() {
+  local src="$1" commit="$2" dest="$PLUGINS_DIR/$ID" url got
+  local stage="$PLUGINS_DIR/.$ID.new.$$" old="$PLUGINS_DIR/.$ID.old.$$"
+  [[ -d $dest/.git ]] || die "$dest is not a git checkout; run uninstall.sh first, then this again"
+  [[ -z $(git -C "$dest" status --porcelain 2>/dev/null) ]] ||
+    die "$dest has local changes; commit or discard them, then run this again"
+  url=$(git -C "$dest" remote get-url origin 2>/dev/null) || url=""
+  if [[ -z $url ]]; then
+    url=$(git -C "$src" remote get-url origin 2>/dev/null) || url=""
+    [[ $url == https://* ]] || url=""
+  fi
+  rm -rf "$stage" "$old"
+  git clone --quiet -- "$src" "$stage" 2>/dev/null || { rm -rf "$stage"; die "could not copy $src"; }
+  got=$(git -C "$stage" rev-parse HEAD)
+  [[ $got == "$commit" ]] || { rm -rf "$stage"; die "copied $got, expected $commit"; }
+  if [[ -n $url ]]; then
+    git -C "$stage" remote set-url origin "$url"
+  else
+    git -C "$stage" remote remove origin
+  fi
+  mv "$dest" "$old"
+  mv "$stage" "$dest"
+  rm -rf "$old"
+  info "$dest is now at $commit"
 }
 
 # 0 when omarchy lists the plugin. Falls back to the folder when the shell

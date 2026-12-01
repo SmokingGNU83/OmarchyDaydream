@@ -198,14 +198,39 @@ has "points the copy at the clone's upstream" "DRY: git -C $PLUGDIR remote set-u
 has "re-execs from the installed copy" "Continuing from $PLUGDIR/install.sh"
 hasnt "no checkout warning" "uncommitted changes"
 
-echo "run 7: ./install.sh from a git clone, already installed -> checks out that commit"
-mkdir -p "$PLUGDIR/.git"
-run 2 "$WRITABLE" bash "$CLONE/install.sh"
-has "fetches the clone's commit" "DRY: git -C $PLUGDIR fetch --quiet $CLONE HEAD"
-has "checks it out" "DRY: git -C $PLUGDIR checkout --quiet --detach FETCH_HEAD"
+echo "run 7: ./install.sh from a shallow tag clone, already installed -> folder replaced at that commit"
+# Real git: the installed copy is a full clone with an origin; the user's
+# clone is `git clone --branch <tag> --depth 1`, which has shallow roots.
+git -C "$CLONE" tag v9.9.9
+git -C "$PLUGDIR" init -q -b main
+git -C "$PLUGDIR" add -A
+git -C "$PLUGDIR" -c user.name=t -c user.email=t@example.invalid commit -qm old
+git -C "$PLUGDIR" remote add origin https://example.invalid/installed-from.git
+echo "old copy" >"$PLUGDIR/.old-marker"
+git -C "$PLUGDIR" add -A
+git -C "$PLUGDIR" -c user.name=t -c user.email=t@example.invalid commit -qm marker
+SHALLOW="$SANDBOX/shallow"
+git clone -q --branch v9.9.9 --depth 1 "file://$CLONE" "$SHALLOW" 2>/dev/null
+run 2 "$WRITABLE" bash "$SHALLOW/install.sh"
+has "names the pinned commit" "Installing commit $CLONE_SHA from $SHALLOW"
+has "reports the new commit" "is now at $CLONE_SHA"
+check "installed copy is at the clone's commit" [ "$(git -C "$PLUGDIR" rev-parse HEAD)" = "$CLONE_SHA" ]
+check "old files are gone" [ ! -e "$PLUGDIR/.old-marker" ]
+check "keeps the old origin" [ "$(git -C "$PLUGDIR" remote get-url origin)" = "https://example.invalid/installed-from.git" ]
+check "no staging folders left" [ -z "$(find "$HOME/.config/omarchy/plugins" -maxdepth 1 -name '.*' -print -quit)" ]
 hasnt "no plugin add" "plugin add"
 hasnt "no update from upstream" "plugin update"
-rmdir "$PLUGDIR/.git"
+has "carries on from the installed copy" "Continuing from $PLUGDIR/install.sh"
+
+echo "run 7b: local edits in the installed copy stop the replace"
+echo "# edit" >>"$PLUGDIR/README.md"
+echo 2 >"$STUB_STATE"
+if OUT=$(cd "$SANDBOX" && OMARCHY_DAYDREAM_UINPUT="$WRITABLE" bash "$SHALLOW/install.sh" 2>&1); then
+  fail "should refuse to replace a folder with local changes"
+else
+  has "explains the local changes" "has local changes"
+fi
+git -C "$PLUGDIR" checkout -q -- README.md
 
 echo "run 8: a clone with uncommitted edits warns"
 echo "# local edit" >>"$CLONE/README.md"

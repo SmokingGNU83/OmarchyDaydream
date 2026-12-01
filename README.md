@@ -25,11 +25,11 @@ keyboard through `/dev/uinput`.
 ## Install
 
 Install a tagged release from a git clone, so you run exactly the code you
-checked. Replace `v0.2.2` with the
+checked. Replace `v0.2.3` with the
 [latest release](https://github.com/SmokingGNU83/OmarchyDaydream/releases):
 
 ```
-git clone --branch v0.2.2 --depth 1 https://github.com/SmokingGNU83/OmarchyDaydream.git
+git clone --branch v0.2.3 --depth 1 https://github.com/SmokingGNU83/OmarchyDaydream.git
 cd OmarchyDaydream
 git rev-parse HEAD
 ```
