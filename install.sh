@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # omarchy-daydream installer. Idempotent; safe to run again.
 #
+#   From a git clone (pinned install):  ./install.sh
+#       Installs exactly the clone's checked-out commit as the plugin, then
+#       continues from the installed copy. Nothing is fetched from the network.
 #   From inside the plugin folder (the "Finish setup" path, or after
 #   `omarchy plugin add`):  bash ~/.config/omarchy/plugins/smokinggnu83.daydream/install.sh
-#   From a pipe:             curl -fsSL https://raw.githubusercontent.com/SmokingGNU83/OmarchyDaydream/main/install.sh | bash
+#   On stdin (development):  bash < install.sh
+#       Adds the plugin from OMARCHY_DAYDREAM_REPO, or updates it.
 #
 # Environment:
-#   OMARCHY_DAYDREAM_REPO     git URL to add the plugin from (piped mode)
+#   OMARCHY_DAYDREAM_REPO     git URL to add the plugin from (stdin mode only)
 #   OMARCHY_DAYDREAM_DRY_RUN  1 = print privileged/system commands as "DRY: ..."
 #                             instead of running them; files in $HOME are
 #                             still written (used by tests/test_install.sh)
@@ -63,6 +67,35 @@ plugin_dir_of_self() {
   return 0
 }
 
+# Install the commit checked out in a git clone of this repository as the
+# plugin, so what runs is exactly what the user cloned and checked: a pinned
+# tag stays pinned. Uncommitted edits in the clone are not installed.
+install_from_checkout() {
+  local src="$1" commit top url dest="$PLUGINS_DIR/$ID"
+  # The folder must be the top of its own clone, not a copy inside some other repo.
+  top=$(git -C "$src" rev-parse --show-toplevel 2>/dev/null) || top=""
+  [[ -n $top && $(readlink -f "$top") == "$src" ]] &&
+    commit=$(git -C "$src" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null) ||
+    die "$src is not a git clone. Get the plugin with: git clone --branch <version> https://github.com/SmokingGNU83/OmarchyDaydream.git"
+  if [[ -n $(git -C "$src" status --porcelain --untracked-files=no 2>/dev/null) ]]; then
+    warn "$src has uncommitted changes; they will not be installed"
+  fi
+  info "Installing commit $commit from $src"
+  if plugin_installed; then
+    [[ -d $dest/.git ]] || die "$dest is not a git checkout; run uninstall.sh first, then this again"
+    run git -C "$dest" fetch --quiet "$src" HEAD
+    run git -C "$dest" checkout --quiet --detach FETCH_HEAD
+  else
+    run omarchy plugin add "$src" --enable --yes
+    # Point the installed copy back at the clone's own upstream, so it does not
+    # depend on the clone staying where it is.
+    url=$(git -C "$src" remote get-url origin 2>/dev/null) || url=""
+    if [[ $url == https://* ]]; then
+      run git -C "$dest" remote set-url origin "$url"
+    fi
+  fi
+}
+
 # 0 when omarchy lists the plugin. Falls back to the folder when the shell
 # cannot be asked.
 plugin_installed() {
@@ -93,10 +126,13 @@ main() {
   info "Omarchy found, running as $(id -un)"
 
   step 2 "Plugin $ID"
-  if [[ -n $plugin_dir ]]; then
+  # Compare resolved paths: ~/.config may be a symlink.
+  if [[ -n $plugin_dir && $plugin_dir == "$(readlink -f "$PLUGINS_DIR/$ID")" ]]; then
     info "Running from the plugin folder $plugin_dir; skipping add/update"
   else
-    if plugin_installed; then
+    if [[ -n $plugin_dir ]]; then
+      install_from_checkout "$plugin_dir"
+    elif plugin_installed; then
       run omarchy plugin update "$ID" --yes || warn "update failed; continuing with the installed copy"
     else
       run omarchy plugin add "$REPO" --enable --yes
@@ -108,14 +144,11 @@ main() {
       return 0
     fi
     info "Continuing from $plugin_dir/install.sh"
-    # stdin is the spent pipe; hand the terminal to the real run when there is one.
+    # stdin may be a spent pipe; hand the terminal to the real run when there is one.
     if { : </dev/tty; } 2>/dev/null; then
       exec bash "$plugin_dir/install.sh" </dev/tty
     fi
     exec bash "$plugin_dir/install.sh"
-  fi
-  if [[ $plugin_dir != "$PLUGINS_DIR/$ID" ]]; then
-    warn "this checkout is not $PLUGINS_DIR/$ID; the service runs the daemon from there"
   fi
 
   step 3 "Python packages"

@@ -33,6 +33,11 @@ The automated tests use no hardware. Before a release, check by hand.
       touchpad, air on; the cursor centres on the new monitor.
 - [ ] **Air disconnect:** disconnecting the controller turns air off.
 - [ ] **App short hold:** still sends `f` (fullscreen), on release.
+- [ ] **Fullscreen (Sup+f) preset:** set a button to it; pressing it toggles
+      Omarchy fullscreen on the focused window.
+- [ ] **Pinned install:** `git clone --branch vX.Y.Z --depth 1` the public repo,
+      run `./install.sh`; `git -C ~/.config/omarchy/plugins/smokinggnu83.daydream
+      rev-parse HEAD` equals the clone's `git rev-parse HEAD`.
 - [ ] **Uninstall cleanliness:** after `uninstall.sh`, there is no service, no
       `~/.local/bin/omarchy-daydream`, no widget on the bar and no
       `~/.config/omarchy/plugins/smokinggnu83.daydream` folder; the udev rule

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "smokinggnu83.daydream",
   "name": "Daydream Controller",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": "SmokingGNU83",
   "license": "MIT",
   "description": "Use a Google Daydream controller as a couch remote. The bar icon shows connection and battery; its menu pairs the controller and edits pointer, scroll and button settings.",

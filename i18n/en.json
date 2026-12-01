@@ -74,6 +74,7 @@
   "preset.browserBack": "Browser back",
   "preset.browserForward": "Browser forward",
   "preset.fullscreen": "Fullscreen (f)",
+  "preset.windowFullscreen": "Fullscreen (Sup+f)",
   "preset.escape": "Escape",
   "preset.space": "Space",
   "preset.closeTab": "Close tab (ctrl+w)",

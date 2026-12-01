@@ -174,6 +174,66 @@ rm -f "$LINK"
 run 2 "$WRITABLE" bash "$PLUGDIR/install.sh"
 check "link restored" [ "$(readlink "$LINK")" = "$PLUGDIR/bin/omarchy-daydream" ]
 
+# ---------------------------------------------------------------- clone mode
+# A git clone of the repo (as a user gets with `git clone --branch vX.Y.Z`),
+# built from the working tree so it carries this install.sh.
+CLONE="$SANDBOX/OmarchyDaydream"
+mkdir -p "$CLONE"
+tar -C "$REPO" --exclude=.git --exclude=.superpowers --exclude=__pycache__ \
+  --exclude=.pytest_cache -cf - . | tar -C "$CLONE" -xf -
+git -C "$CLONE" init -q -b main
+git -C "$CLONE" add -A
+git -C "$CLONE" -c user.name=t -c user.email=t@example.invalid commit -qm clone
+git -C "$CLONE" remote add origin https://example.invalid/OmarchyDaydream.git
+CLONE_SHA=$(git -C "$CLONE" rev-parse HEAD)
+
+echo "run 6: ./install.sh from a git clone, fresh machine -> installs that commit"
+: >"$STUB_LOG"
+run 1 "$WRITABLE" bash "$CLONE/install.sh"
+has "names the pinned commit" "Installing commit $CLONE_SHA from $CLONE"
+has "adds the plugin from the clone" "DRY: omarchy plugin add $CLONE --enable --yes"
+hasnt "never adds from the default repo" "plugin add $OMARCHY_DAYDREAM_REPO"
+hasnt "no update from upstream" "plugin update"
+has "points the copy at the clone's upstream" "DRY: git -C $PLUGDIR remote set-url origin https://example.invalid/OmarchyDaydream.git"
+has "re-execs from the installed copy" "Continuing from $PLUGDIR/install.sh"
+hasnt "no checkout warning" "uncommitted changes"
+
+echo "run 7: ./install.sh from a git clone, already installed -> checks out that commit"
+mkdir -p "$PLUGDIR/.git"
+run 2 "$WRITABLE" bash "$CLONE/install.sh"
+has "fetches the clone's commit" "DRY: git -C $PLUGDIR fetch --quiet $CLONE HEAD"
+has "checks it out" "DRY: git -C $PLUGDIR checkout --quiet --detach FETCH_HEAD"
+hasnt "no plugin add" "plugin add"
+hasnt "no update from upstream" "plugin update"
+rmdir "$PLUGDIR/.git"
+
+echo "run 8: a clone with uncommitted edits warns"
+echo "# local edit" >>"$CLONE/README.md"
+run 1 "$WRITABLE" bash "$CLONE/install.sh"
+has "warns about uncommitted changes" "has uncommitted changes; they will not be installed"
+git -C "$CLONE" checkout -q -- README.md
+
+echo "run 9: a copy that is not a git clone is refused"
+NOGIT="$SANDBOX/nogit"
+mkdir -p "$NOGIT"
+tar -C "$CLONE" --exclude=.git -cf - . | tar -C "$NOGIT" -xf -
+echo 1 >"$STUB_STATE"
+if OUT=$(cd "$SANDBOX" && OMARCHY_DAYDREAM_UINPUT="$WRITABLE" bash "$NOGIT/install.sh" 2>&1); then
+  fail "non-clone copy should be refused"
+else
+  has "explains how to get a clone" "is not a git clone"
+fi
+hasnt "nothing added" "plugin add"
+
+echo "run 10: a copy inside some other git repo is refused too"
+git -C "$SANDBOX" init -q
+if OUT=$(cd "$SANDBOX" && OMARCHY_DAYDREAM_UINPUT="$WRITABLE" bash "$NOGIT/install.sh" 2>&1); then
+  fail "copy inside another repo should be refused"
+else
+  has "does not use the enclosing repo" "is not a git clone"
+fi
+rm -rf "$SANDBOX/.git"
+
 # ---------------------------------------------------------------- uninstall
 echo "uninstall: keeps config"
 : >"$STUB_LOG"

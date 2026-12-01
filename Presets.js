@@ -20,6 +20,7 @@ var PRESETS = [
   { id: "browser_back", label: "preset.browserBack", action: { type: "key", keys: "alt+left" } },
   { id: "browser_forward", label: "preset.browserForward", action: { type: "key", keys: "alt+right" } },
   { id: "fullscreen", label: "preset.fullscreen", action: { type: "key", keys: "f" } },
+  { id: "window_fullscreen", label: "preset.windowFullscreen", action: { type: "key", keys: "super+f" } },
   { id: "escape", label: "preset.escape", action: { type: "key", keys: "esc" } },
   { id: "space", label: "preset.space", action: { type: "key", keys: "space" } },
   { id: "close_tab", label: "preset.closeTab", action: { type: "key", keys: "ctrl+w" } },

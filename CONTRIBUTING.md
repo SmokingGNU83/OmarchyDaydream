@@ -51,18 +51,19 @@ capture through the daemon instead of a live connection.
 
 ## Installing a local checkout
 
-`OMARCHY_DAYDREAM_REPO` sets where the installer adds the plugin from. It takes
-anything `git clone` accepts, including a local path, and installs the
-committed state of that repository's checked-out branch. Pipe the script in so
-it runs in "add" mode rather than from the checkout itself:
+Run `./install.sh` from your clone. It installs the clone's checked-out
+**commit** (uncommitted edits are not installed, and it warns about them) as
+the plugin, or moves an existing install to that commit, then carries on from
+the installed copy.
+
+To add the plugin from some other git URL instead, feed the script on stdin so
+it runs in "add" mode. `OMARCHY_DAYDREAM_REPO` takes anything `git clone`
+accepts. If the plugin is already installed, this mode updates the installed
+copy from its own origin instead, so run `uninstall.sh` first.
 
 ```
-OMARCHY_DAYDREAM_REPO=~/src/omarchy-daydream bash < ~/src/omarchy-daydream/install.sh
 OMARCHY_DAYDREAM_REPO=https://example.com/you/omarchy-daydream.git bash < install.sh
 ```
-
-If the plugin is already installed, the installer updates the installed copy
-instead, so run `uninstall.sh` first.
 
 ## Before a release
 

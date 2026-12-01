@@ -24,23 +24,37 @@ keyboard through `/dev/uinput`.
 
 ## Install
 
-```
-curl -fsSL https://raw.githubusercontent.com/SmokingGNU83/OmarchyDaydream/main/install.sh | bash
-```
-
-Or add the plugin and run its installer yourself:
+Install a tagged release from a git clone, so you run exactly the code you
+checked. Replace `v0.2.2` with the
+[latest release](https://github.com/SmokingGNU83/OmarchyDaydream/releases):
 
 ```
-omarchy plugin add https://github.com/SmokingGNU83/OmarchyDaydream.git --enable --yes && ~/.config/omarchy/plugins/smokinggnu83.daydream/install.sh
+git clone --branch v0.2.2 --depth 1 https://github.com/SmokingGNU83/OmarchyDaydream.git
+cd OmarchyDaydream
+git rev-parse HEAD
 ```
 
-If you added the plugin some other way, the bar widget shows **Finish setup**,
-which runs the same `install.sh` in a terminal.
+Check that the commit hash printed matches the one published for that
+version on its release page, then read `install.sh` and run it:
+
+```
+less install.sh
+./install.sh
+```
+
+Run from a clone, `install.sh` installs that clone's checked-out commit as the
+plugin and fetches nothing else from the network. You can delete the clone
+afterwards.
+
+If you added the plugin another way (for example
+`omarchy plugin add https://github.com/SmokingGNU83/OmarchyDaydream.git`), the
+bar widget shows **Finish setup**, which runs the installed copy's `install.sh`
+in a terminal.
 
 `install.sh` is safe to run again. It:
 
-- adds the plugin `smokinggnu83.daydream`, or updates it if it is already
-  installed;
+- installs the plugin `smokinggnu83.daydream` from the clone, or moves an
+  existing install to the clone's commit;
 - installs `python-bleak` and `python-evdev` if they are missing;
 - installs a udev rule
   (`/etc/udev/rules.d/70-omarchy-daydream-uinput.rules`, with `sudo`) only if
@@ -55,11 +69,8 @@ It refuses to run as root or outside Omarchy. It records the system changes it
 made (the udev rule, enabling bluetooth) in `~/.config/omarchy-daydream/.installed`,
 so the uninstaller undoes only those.
 
-To install from another URL (a fork, for example), set `OMARCHY_DAYDREAM_REPO`:
-
-```
-curl -fsSL https://raw.githubusercontent.com/SmokingGNU83/OmarchyDaydream/main/install.sh | OMARCHY_DAYDREAM_REPO=https://example.com/you/omarchy-daydream.git bash
-```
+To update, clone the newer tag and run its `install.sh` the same way. Your
+settings are kept.
 
 ## First pairing
 
@@ -86,7 +97,7 @@ and it lights up there.
 | Touchpad | slide | move the pointer |
 | Touchpad click | press | left click (hold and slide to drag) |
 | App | tap | right click |
-| App | hold | `f` (fullscreen), fires on release |
+| App | hold | `f` (fullscreen in video players and browsers), fires on release |
 | App | long hold (1.5 s) | toggle air mouse |
 | Home | tap | play/pause |
 | Home | hold | `alt+left` (browser back) |
@@ -107,7 +118,9 @@ A button with no long-hold action fires its hold at the hold time.
 
 You can set each button and gesture from the bar menu to a preset, a key combo
 (**Key combo…**, for example `ctrl+w`), a shell command (**Command…**), or
-**None**.
+**None**. There are two fullscreen presets: **Fullscreen (f)** sends `f`, which
+video players and browser video use; **Fullscreen (Sup+f)** sends Super+F,
+Omarchy's shortcut to make the focused window fullscreen.
 
 ## Edge scrolling
 
