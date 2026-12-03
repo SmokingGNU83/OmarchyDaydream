@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from omarchy_daydream import __main__ as entry
-from omarchy_daydream import config, control, daemon, status
+from omarchy_daydream import ble, config, control, daemon, status
 from omarchy_daydream.actions import RecordingSink
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample.jsonl"
@@ -81,7 +81,7 @@ def make_packet(touch=None, buttons=0, seq=0, t=0) -> bytes:
 
 class FakeLink:
     """Scripted stand-in for ControllerLink. `script` items: ("state", s), ("packet", bytes),
-    ("battery", n), ("sleep", s). After the script, waits for stop."""
+    ("battery", n), ("sleep", s), ("error", message). After the script, waits for stop."""
     instances = []
     script = []
     found = None
@@ -93,9 +93,14 @@ class FakeLink:
         self.stopped = False
         FakeLink.instances.append(self)
 
-    async def find(self, timeout=15.0):
+    async def pair(self, timeout=15.0):
+        """`found`: an address, or a PairError to raise (None: nothing advertising)."""
         self.finds += 1
         await asyncio.sleep(0.01)
+        if FakeLink.found is None:
+            raise ble.PairError(ble.PAIR_NONE)
+        if isinstance(FakeLink.found, Exception):
+            raise FakeLink.found
         return FakeLink.found
 
     async def run(self, address, stop):
@@ -104,6 +109,8 @@ class FakeLink:
             for kind, arg in FakeLink.script:
                 if kind == "state":
                     self.on_state(arg, None)
+                elif kind == "error":
+                    self.on_state("error", arg)
                 elif kind == "packet":
                     self.on_packet(arg)
                 elif kind == "battery":
@@ -330,6 +337,33 @@ def test_pair_failure_flashes_error_then_recovers(env):
 
     run_daemon(scenario)
     assert config.load()["address"] is None
+
+
+def test_pair_refusal_reason_is_shown_and_nothing_saved(env):
+    write_cfg()
+    FakeLink.found = ble.PairError(ble.PAIR_MANY.format(n=2))
+
+    async def scenario(d, sink):
+        await until(state_is("searching"))
+        control.request("pair")
+        await until(state_is("error"))
+        assert "2 Daydream controllers are advertising" in read_status()["error"]
+
+    run_daemon(scenario)
+    assert config.load()["address"] is None
+    assert all(not fl.runs for fl in FakeLink.instances)
+
+
+def test_link_refusing_an_unbonded_controller_shows_why(env):
+    write_cfg(address=ADDR)
+    FakeLink.script = [("state", "searching"), ("error", ble.NOT_BONDED)]
+
+    async def scenario(d, sink):
+        await until(state_is("error"))
+        assert read_status()["error"] == ble.NOT_BONDED
+        assert read_status()["battery"] is None
+
+    run_daemon(scenario)
 
 
 def test_forget_stops_link(env):

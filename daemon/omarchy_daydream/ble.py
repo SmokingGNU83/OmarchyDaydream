@@ -5,13 +5,20 @@ reconnect attempts back off 2, 4, 8, 16, 30, 30... seconds. A session that drops
 STABLE_SESSION_S of connecting counts as a failed attempt, so a flapping link keeps backing
 off; only a stable session resets the backoff (and reconnects straight away).
 
-A controller BlueZ already knows (paired or connected) is used through its BlueZ device
-object instead of a scan: a connected BLE device does not advertise, so a scan never sees it.
+Trust: input is only ever taken from a controller that is *bonded* with this computer
+(BlueZ holds a long-term key for it). Bonding happens only in `pair()`, which the user starts
+by holding Home and clicking Pair; it refuses when more than one controller is advertising.
+`run()` connects only through the bonded BlueZ device object and never pairs on its own.
+BlueZ connects to a bonded LE device at security level "medium", so the link must encrypt
+with the stored key before any notification flows; a device that merely copies the
+controller's address cannot do that and never reaches the virtual mouse or keyboard.
+The Daydream has no display or keypad, so the first pairing is "Just Works" (encrypted but
+not MITM-authenticated): the trust decision is the user's deliberate Pair, once.
 """
 import asyncio
 import logging
 import time
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from bleak import BleakClient, BleakScanner
 from bleak.backends.device import BLEDevice
@@ -29,8 +36,31 @@ BACKOFF_S = (2, 4, 8, 16, 30)
 STABLE_SESSION_S = 10.0
 BUS_TIMEOUT_S = 5.0
 BATTERY_PERIOD_S = 300.0
-_AUTH_HINTS = ("auth", "permit", "encrypt", "insufficient", "notpermitted")
+PAIR_SETTLE_S = 3.0  # after the first controller shows up, keep listening for a second one
+_AUTH_HINTS = ("auth", "permit", "encrypt", "insufficient", "notpermitted", "key missing")
 _now = time.monotonic
+
+NOT_BONDED = ("This controller is not paired with this computer. "
+              "Hold Home on it and click Pair controller.")
+PAIR_NONE = "No Daydream controller found — hold Home and try again"
+PAIR_MANY = ("{n} Daydream controllers are advertising. Turn the others off "
+             "(or move away from them) and try again.")
+PAIR_INCOMPLETE = "Pairing did not complete — hold Home and try again"
+
+
+class NotBonded(Exception):
+    """The controller is not bonded with this computer; no input is taken from it."""
+
+
+class PairError(Exception):
+    """User-facing reason a pairing attempt failed."""
+
+
+class Known(NamedTuple):
+    address: str
+    path: str
+    connected: bool
+    bonded: bool
 
 
 async def _wait_any(events, timeout: float | None) -> bool:
@@ -46,9 +76,9 @@ async def _wait_any(events, timeout: float | None) -> bool:
             w.cancel()
 
 
-async def known_devices() -> list[tuple[str, str, bool]]:
-    """Daydream controllers BlueZ already knows: [(address, object path, connected)].
-    Read from BlueZ's object manager over the system bus; any failure means none."""
+async def known_devices() -> list[Known]:
+    """Daydream controllers BlueZ already knows. Read from BlueZ's object manager over the
+    system bus; any failure means none (and so nothing is trusted)."""
     bus = None
     try:
         bus = await asyncio.wait_for(MessageBus(bus_type=BusType.SYSTEM).connect(), BUS_TIMEOUT_S)
@@ -61,15 +91,35 @@ async def known_devices() -> list[tuple[str, str, bool]]:
             if not dev or "UUIDs" not in dev or "Address" not in dev:
                 continue
             if SERVICE_UUID in (u.lower() for u in dev["UUIDs"].value):
-                connected = bool(dev["Connected"].value) if "Connected" in dev else False
-                found.append((str(dev["Address"].value), str(path), connected))
+                found.append(Known(str(dev["Address"].value), str(path),
+                                   _flag(dev, "Connected"), _is_bonded(dev)))
         return found
-    except Exception as exc:  # no bus, no BlueZ, odd reply: fall back to scanning
+    except Exception as exc:  # no bus, no BlueZ, odd reply: nothing known
         log.debug("cannot list BlueZ devices: %s", exc)
         return []
     finally:
         if bus is not None:
             bus.disconnect()
+
+
+def _flag(dev: dict, name: str) -> bool:
+    return bool(dev[name].value) if name in dev else False
+
+
+def _is_bonded(dev: dict) -> bool:
+    """Paired with a stored long-term key. BlueZ before 5.67 has no Bonded property; there,
+    Paired is the best available signal."""
+    if "Bonded" in dev:
+        return _flag(dev, "Paired") and _flag(dev, "Bonded")
+    return _flag(dev, "Paired")
+
+
+async def bonded(address: str) -> Known | None:
+    """The BlueZ record for `address` if it is bonded, else None."""
+    for k in await known_devices():
+        if k.address.upper() == address.upper() and k.bonded:
+            return k
+    return None
 
 
 def _is_auth_error(exc: BaseException) -> bool:
@@ -85,37 +135,58 @@ class ControllerLink:
         self.on_state = on_state
         self.on_battery = on_battery
 
-    async def find(self, timeout: float = 15.0) -> str | None:
-        """A connected controller BlueZ knows (it can't advertise, so a scan would miss it);
-        else the one advertising now (the user holds Home); else a remembered one."""
-        known = await known_devices()
-        for addr, _path, connected in known:
-            if connected:
-                log.info("using the controller BlueZ has connected: %s", addr)
-                return addr
+    async def pair(self, timeout: float = 15.0) -> str:
+        """User-initiated: bond with the one controller advertising now and return its
+        address. Raises PairError when none, or more than one, is advertising, or when
+        bonding does not complete. This is the only place trust is granted."""
+        seen: dict[str, object] = {}
+        first = asyncio.Event()
 
-        def match(_dev, adv):
-            return SERVICE_UUID in (u.lower() for u in adv.service_uuids)
+        def on_adv(dev, adv):
+            if SERVICE_UUID in (u.lower() for u in adv.service_uuids):
+                seen[dev.address.upper()] = dev
+                first.set()
 
-        dev = await BleakScanner.find_device_by_filter(
-            match, timeout=timeout, service_uuids=[SERVICE_UUID])
-        if dev is not None:
-            return dev.address
-        if known:
-            log.info("no controller advertising; using one BlueZ remembers: %s", known[0][0])
-            return known[0][0]
-        return None
+        async with BleakScanner(on_adv, service_uuids=[SERVICE_UUID]):
+            if await _wait_any([first], timeout):
+                await asyncio.sleep(PAIR_SETTLE_S)
+        if not seen:
+            raise PairError(PAIR_NONE)
+        if len(seen) > 1:
+            raise PairError(PAIR_MANY.format(n=len(seen)))
+        address, device = next(iter(seen.items()))
+        client = BleakClient(device)
+        await client.connect()
+        try:
+            await client.pair()
+        finally:
+            if client.is_connected:
+                try:
+                    await client.disconnect()
+                except Exception as exc:  # best effort
+                    log.debug("disconnect after pairing failed: %s", exc)
+        if await bonded(address) is None:
+            raise PairError(PAIR_INCOMPLETE)
+        log.info("bonded with %s", address)
+        return address
 
     async def run(self, address: str, stop: asyncio.Event) -> None:
         attempt = 0
+        refused = False
         while not stop.is_set():
-            self.on_state("searching", None)
+            if not refused:
+                self.on_state("searching", None)
             uptime = None
             try:
                 device = await self._lookup(address)
-                if device is not None:
-                    self.on_state("connecting", None)
-                    uptime = await self._session(device, stop)
+                refused = False
+                self.on_state("connecting", None)
+                uptime = await self._session(device, stop)
+            except NotBonded:
+                if not refused:
+                    log.warning("%s is not bonded with this computer; ignoring it", address)
+                    self.on_state("error", NOT_BONDED)
+                refused = True
             except (BleakError, OSError, asyncio.TimeoutError) as exc:
                 log.warning("controller link: %s", exc)
             if uptime is not None and uptime >= STABLE_SESSION_S:
@@ -127,11 +198,12 @@ class ControllerLink:
                 return
 
     async def _lookup(self, address: str):
-        """The BlueZ device object if BlueZ knows it, else a bounded scan for it."""
-        for addr, path, _connected in await known_devices():
-            if addr.upper() == address.upper():
-                return BLEDevice(addr, "Daydream controller", {"path": path, "props": {}})
-        return await BleakScanner.find_device_by_address(address, timeout=SCAN_TIMEOUT_S)
+        """The bonded BlueZ device object for `address`. Never a scan result: an address
+        alone is not an identity."""
+        k = await bonded(address)
+        if k is None:
+            raise NotBonded(address)
+        return BLEDevice(k.address, "Daydream controller", {"path": k.path, "props": {}})
 
     async def _session(self, device, stop: asyncio.Event) -> float:
         """Connect and stay connected until stop or disconnect. Returns seconds connected."""
@@ -162,11 +234,11 @@ class ControllerLink:
         try:
             await client.start_notify(NOTIFY_UUID, cb)
         except BleakError as exc:
-            if not _is_auth_error(exc):
-                raise
-            log.info("notify needs pairing (%s); pairing once", exc)
-            await client.pair()
-            await client.start_notify(NOTIFY_UUID, cb)
+            # The bond is broken (e.g. the controller was reset). Never re-pair here: that
+            # would grant trust without the user asking.
+            if _is_auth_error(exc):
+                raise NotBonded(str(exc)) from exc
+            raise
 
     async def _read_battery(self, client) -> None:
         try:

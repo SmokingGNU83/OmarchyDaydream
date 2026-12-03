@@ -6,6 +6,13 @@ The automated tests use no hardware. Before a release, check by hand.
 
 - [ ] **Pair:** hold Home to wake the controller, click **Pair controller**;
       the widget shows Connected and the address is saved.
+- [ ] **Bonded:** `bluetoothctl info <address>` shows `Paired: yes` and
+      `Bonded: yes`. With `sudo btmon` running, a reconnect shows
+      "LE Start Encryption" and "Encryption Change ... Encryption: Enabled"
+      before the first notification.
+- [ ] **Unbonded refused:** `bluetoothctl remove <address>`, wake the
+      controller: the widget shows the "not paired with this computer" error
+      and the pointer never moves. Pair again and it connects.
 - [ ] **Move:** the pointer follows the thumb smoothly, with no jitter at rest;
       the speed and acceleration sliders take effect.
 - [ ] **Click:** touchpad click is a left click; click, hold and slide drags.

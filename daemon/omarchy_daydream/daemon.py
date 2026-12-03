@@ -10,7 +10,7 @@ from . import air as air_mod
 from . import config, control
 from .actions import Executor, Sink
 from .air import AirMouse
-from .ble import ControllerLink
+from .ble import PAIR_NONE, ControllerLink, PairError
 from .buttons import ButtonsPublisher
 from .gestures import Gestures
 from .hypr import Hypr
@@ -26,7 +26,7 @@ HEARTBEAT_S = 2.0
 PAIR_TIMEOUT_S = 15.0
 LINK_STOP_TIMEOUT_S = 3.0
 LOW_BATTERY = 15
-PAIR_FAILED = "No Daydream controller found — hold Home and try again"
+PAIR_FAILED = PAIR_NONE
 FLASH_BEATS = 4  # heartbeats a one-off message stays up (~8 s; the bar polls every 2 s)
 AIR_NO_CONTROLLER = "Controller not connected"
 AIR_NO_HYPR = "Air mouse needs Hyprland"
@@ -74,6 +74,7 @@ class Daemon:
         self._link_stop: asyncio.Event | None = None
         self._link_addr: str | None = None
         self._link_state = "searching"
+        self._link_error = None  # why the link refused the controller (state "error")
         self._link_lock = asyncio.Lock()
         self._bg: set[asyncio.Task] = set()
         self._gen = 0                       # bumps on every link stop; stale callbacks ignored
@@ -154,6 +155,8 @@ class Daemon:
             return ("disabled", None, addr, None, False)
         if addr is None or self._link_task is None:
             return ("searching", None, addr, None, False)
+        if self._link_state == "error":
+            return ("error", None, addr, self._link_error, False)
         return (self._link_state, self._battery, addr, None, air)
 
     def _publish(self, force: bool = False) -> None:
@@ -250,7 +253,7 @@ class Daemon:
 
         def on_state(state: str, error: str | None = None) -> None:
             if gen == self._gen:
-                self._on_link_state(state)
+                self._on_link_state(state, error)
 
         def on_battery(pct: int) -> None:
             if gen == self._gen:
@@ -307,8 +310,9 @@ class Daemon:
     async def _stop_link(self) -> None:
         await self._finish_stop(*self._detach_link())
 
-    def _on_link_state(self, state: str) -> None:
+    def _on_link_state(self, state: str, error: str | None = None) -> None:
         prev, self._link_state = self._link_state, state
+        self._link_error = error if state == "error" else None
         if prev == "connected" and state != "connected":
             self._release()  # turns air off first
             self._battery = None
@@ -420,14 +424,18 @@ class Daemon:
         try:
             await self._sync_link()  # _pairing is set, so this stops the link
             link = self.link_factory(*self._callbacks())
+            failed = PAIR_FAILED
             try:
-                addr = await asyncio.wait_for(link.find(PAIR_TIMEOUT_S), PAIR_TIMEOUT_S + 5)
+                # the scan, plus connecting and bonding
+                addr = await asyncio.wait_for(link.pair(PAIR_TIMEOUT_S), PAIR_TIMEOUT_S + 30)
+            except PairError as exc:
+                log.warning("pair: %s", exc)
+                addr, failed = None, str(exc)
             except Exception as exc:  # bleak/adapter errors, timeouts
-                log.warning("pair scan failed: %s", exc)
+                log.warning("pairing failed: %s", exc)
                 addr = None
             if addr is None:
-                log.warning("pair: no Daydream controller found")
-                self._set_flash(PAIR_FAILED)
+                self._set_flash(failed)
             elif self._cfg_error is not None:  # config broke during the scan: don't overwrite it
                 self._set_flash(f"Fix config.json before pairing: {self._cfg_error}")
             else:

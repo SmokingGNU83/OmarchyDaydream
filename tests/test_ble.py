@@ -1,42 +1,77 @@
 import asyncio
 
+import pytest
+from bleak.exc import BleakError
+
 from omarchy_daydream import ble
 
 ADDR = "AA:BB:CC:DD:EE:FF"
+OTHER = "11:22:33:44:55:66"
+PATH = "/org/bluez/hci0/dev_AA"
 
 
-def run_link(monkeypatch, sessions, rounds):
-    """Drive ControllerLink.run with a fake scanner/client and a fake clock.
+def _known(*entries):
+    """known_devices() stand-in. Entries: (address, path, connected, bonded)."""
+    async def known():
+        return [ble.Known(*e) for e in entries]
+    return known
+
+
+BONDED = _known((ADDR, PATH, False, True))
+
+
+class _NoScan:
+    """Any scan from the link is a bug: it connects only through the bonded BlueZ object."""
+    def __init__(self, *a, **kw):
+        raise AssertionError("the link must never scan")
+
+    @staticmethod
+    async def find_device_by_address(*a, **kw):
+        raise AssertionError("the link must never scan")
+
+
+class _Client:
+    """BleakClient stand-in; class attributes collect what happened."""
+    made = []
+    notify_error = None
+
+    def __init__(self, device, disconnected_callback=None):
+        self.device = device
+        self.is_connected = False
+        self.paired = False
+        _Client.made.append(self)
+
+    async def connect(self):
+        self.is_connected = True
+
+    async def pair(self):
+        self.paired = True
+
+    async def start_notify(self, uuid, cb):
+        if _Client.notify_error is not None:
+            raise _Client.notify_error
+
+    async def read_gatt_char(self, uuid):
+        return bytearray([80])
+
+    async def disconnect(self):
+        self.is_connected = False
+
+
+@pytest.fixture(autouse=True)
+def _reset_client():
+    _Client.made = []
+    _Client.notify_error = None
+
+
+def run_link(monkeypatch, sessions, rounds, known=BONDED):
+    """Drive ControllerLink.run with a fake BlueZ/client and a fake clock.
     `sessions`: how long each successive connection stays up (seconds).
-    Returns the backoff delays waited between attempts."""
+    Returns (backoff delays waited between attempts, states reported)."""
     clock = [0.0]
     delays = []
     sessions = list(sessions)
     stop = asyncio.Event()
-
-    class Device:
-        address = ADDR
-
-    class Scanner:
-        @staticmethod
-        async def find_device_by_address(address, timeout):
-            return Device()
-
-    class Client:
-        def __init__(self, device, disconnected_callback):
-            self.is_connected = False
-
-        async def connect(self):
-            self.is_connected = True
-
-        async def start_notify(self, uuid, cb):
-            pass
-
-        async def read_gatt_char(self, uuid):
-            return bytearray([80])
-
-        async def disconnect(self):
-            self.is_connected = False
 
     async def fake_wait_any(events, timeout):
         if len(events) == 2:                 # in a session: [stop, gone] -> link drops
@@ -48,24 +83,23 @@ def run_link(monkeypatch, sessions, rounds):
             stop.set()
         return stop.is_set()
 
-    async def no_known():
-        return []
-
-    monkeypatch.setattr(ble, "known_devices", no_known)
-    monkeypatch.setattr(ble, "BleakScanner", Scanner)
-    monkeypatch.setattr(ble, "BleakClient", Client)
+    monkeypatch.setattr(ble, "known_devices", known)
+    monkeypatch.setattr(ble, "BleakScanner", _NoScan)
+    monkeypatch.setattr(ble, "BleakClient", _Client)
     monkeypatch.setattr(ble, "_wait_any", fake_wait_any)
     monkeypatch.setattr(ble, "_now", lambda: clock[0])
     states = []
-    link = ble.ControllerLink(lambda d: None, lambda s, e: states.append(s), lambda p: None)
+    link = ble.ControllerLink(lambda d: None, lambda s, e: states.append((s, e)), lambda p: None)
     asyncio.run(asyncio.wait_for(link.run(ADDR, stop), 2))
     return delays, states
 
 
+# --- backoff -------------------------------------------------------------
+
 def test_brief_sessions_keep_backing_off(monkeypatch):
     delays, states = run_link(monkeypatch, [1.0] * 7, rounds=7)
     assert delays == [2, 4, 8, 16, 30, 30, 30]
-    assert states.count("connected") == 7
+    assert [s for s, _ in states].count("connected") == 7
 
 
 def test_stable_session_resets_backoff(monkeypatch):
@@ -79,83 +113,141 @@ def test_session_just_under_threshold_is_brief(monkeypatch):
     assert delays == [2, 4]
 
 
-# --- Controllers BlueZ already knows (paired/connected devices don't advertise) ---
+# --- trust: only a bonded controller ever connects ------------------------
 
-class _NoScan:
-    @staticmethod
-    async def find_device_by_address(address, timeout):
-        raise AssertionError("must not scan for a device BlueZ already knows")
+def test_run_connects_through_the_bonded_bluez_object(monkeypatch):
+    _, states = run_link(monkeypatch, [1.0], rounds=1)
+    assert len(_Client.made) == 1
+    dev = _Client.made[0].device
+    assert dev.address == ADDR and dev.details["path"] == PATH
+    assert not _Client.made[0].paired          # the link never pairs on its own
+    assert ("connected", None) in states
 
-    @staticmethod
-    async def find_device_by_filter(*a, **kw):
-        raise AssertionError("must not scan when BlueZ already knows a controller")
+
+@pytest.mark.parametrize("known", [
+    _known(),                                   # BlueZ doesn't know it at all
+    _known((ADDR, PATH, False, False)),         # known (seen, maybe connected) but not bonded
+    _known((ADDR, PATH, True, False)),          # connected but not bonded
+    _known((OTHER, "/org/bluez/hci0/dev_11", False, True)),  # a different bonded device
+])
+def test_unbonded_controller_is_never_connected(monkeypatch, known):
+    delays, states = run_link(monkeypatch, [], rounds=3, known=known)
+    assert _Client.made == []                   # no connection, so no packet can arrive
+    assert ("error", ble.NOT_BONDED) in states
+    assert "connected" not in [s for s, _ in states]
+    assert [s for s, _ in states].count("error") == 1   # reported once, not on every retry
+    assert delays == [2, 4, 8]
 
 
-def _known(*entries):
+def test_broken_bond_refuses_and_never_repairs(monkeypatch):
+    _Client.notify_error = BleakError("Operation failed with ATT error: 0x05 (Insufficient Authentication)")
+    _, states = run_link(monkeypatch, [], rounds=2)
+    assert _Client.made and not any(c.paired for c in _Client.made)
+    assert not any(c.is_connected for c in _Client.made)   # dropped again
+    assert ("error", ble.NOT_BONDED) in states
+    assert "connected" not in [s for s, _ in states]
+
+
+def test_recovers_once_bonded(monkeypatch):
+    calls = [0]
+
     async def known():
-        return list(entries)
-    return known
+        calls[0] += 1
+        bonded = calls[0] > 1                   # bonded from the second look on
+        return [ble.Known(ADDR, PATH, False, bonded)]
+
+    _, states = run_link(monkeypatch, [1.0], rounds=2, known=known)
+    names = [s for s, _ in states]
+    assert names.index("error") < names.index("connected")
 
 
-def test_find_prefers_known_connected_controller(monkeypatch):
-    monkeypatch.setattr(ble, "known_devices", _known(
-        ("11:22:33:44:55:66", "/org/bluez/hci0/dev_11", False),
-        (ADDR, "/org/bluez/hci0/dev_AA", True)))
-    monkeypatch.setattr(ble, "BleakScanner", _NoScan)
-    link = ble.ControllerLink(lambda d: None, lambda s, e: None, lambda p: None)
-    assert asyncio.run(link.find(1)) == ADDR
+def test_is_bonded_needs_paired_and_bonded():
+    class V:
+        def __init__(self, v):
+            self.value = v
+
+    assert ble._is_bonded({"Paired": V(True), "Bonded": V(True)})
+    assert not ble._is_bonded({"Paired": V(True), "Bonded": V(False)})
+    assert not ble._is_bonded({"Paired": V(False), "Bonded": V(True)})
+    assert ble._is_bonded({"Paired": V(True)})       # BlueZ < 5.67: no Bonded property
+    assert not ble._is_bonded({})
 
 
-def test_find_scans_when_bluez_knows_none(monkeypatch):
+# --- pairing: the one place trust is granted ------------------------------
+
+def make_scanner(advertisers, uuids=(ble.SERVICE_UUID,)):
+    """BleakScanner stand-in: reports each address in `advertisers` once."""
+    class Adv:
+        service_uuids = list(uuids)
+
+    class Dev:
+        def __init__(self, address):
+            self.address = address
+
     class Scanner:
-        @staticmethod
-        async def find_device_by_filter(match, timeout, service_uuids):
-            class D:
-                address = ADDR
-            return D()
+        def __init__(self, cb, service_uuids):
+            assert service_uuids == [ble.SERVICE_UUID]
+            self.cb = cb
 
-    monkeypatch.setattr(ble, "known_devices", _known())
-    monkeypatch.setattr(ble, "BleakScanner", Scanner)
+        async def __aenter__(self):
+            for a in advertisers:
+                self.cb(Dev(a), Adv())
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    return Scanner
+
+
+def do_pair(monkeypatch, advertisers, known_after, uuids=(ble.SERVICE_UUID,)):
+    monkeypatch.setattr(ble, "BleakScanner", make_scanner(advertisers, uuids))
+    monkeypatch.setattr(ble, "BleakClient", _Client)
+    monkeypatch.setattr(ble, "known_devices", known_after)
+    monkeypatch.setattr(ble, "PAIR_SETTLE_S", 0)
     link = ble.ControllerLink(lambda d: None, lambda s, e: None, lambda p: None)
-    assert asyncio.run(link.find(1)) == ADDR
+    return asyncio.run(asyncio.wait_for(link.pair(0.05), 2))
 
 
-def test_run_connects_to_known_device_without_scanning(monkeypatch):
-    seen = []
-    stop = asyncio.Event()
+def test_pair_bonds_the_single_advertising_controller(monkeypatch):
+    assert do_pair(monkeypatch, [ADDR], BONDED) == ADDR
+    assert len(_Client.made) == 1 and _Client.made[0].paired
+    assert not _Client.made[0].is_connected     # disconnected afterwards; run() reconnects
 
-    class Client:
-        def __init__(self, device, disconnected_callback):
-            seen.append(device)
-            self.is_connected = False
 
-        async def connect(self):
-            self.is_connected = True
+def test_pair_refuses_when_several_controllers_advertise(monkeypatch):
+    with pytest.raises(ble.PairError) as exc:
+        do_pair(monkeypatch, [ADDR, OTHER], BONDED)
+    assert "2 Daydream controllers" in str(exc.value)
+    assert _Client.made == []                   # nothing connected, nothing bonded
 
-        async def start_notify(self, uuid, cb):
-            pass
 
-        async def read_gatt_char(self, uuid):
-            return bytearray([98])
+def test_pair_with_nothing_advertising(monkeypatch):
+    with pytest.raises(ble.PairError) as exc:
+        do_pair(monkeypatch, [], BONDED)
+    assert str(exc.value) == ble.PAIR_NONE
+    assert _Client.made == []
 
-        async def disconnect(self):
-            self.is_connected = False
 
-    async def fake_wait_any(events, timeout):
-        stop.set()
-        return True
+def test_pair_ignores_devices_without_the_daydream_service(monkeypatch):
+    with pytest.raises(ble.PairError):
+        do_pair(monkeypatch, [ADDR], BONDED, uuids=("0000180f-0000-1000-8000-00805f9b34fb",))
 
-    monkeypatch.setattr(ble, "known_devices", _known((ADDR, "/org/bluez/hci0/dev_AA", True)))
-    monkeypatch.setattr(ble, "BleakScanner", _NoScan)
-    monkeypatch.setattr(ble, "BleakClient", Client)
-    monkeypatch.setattr(ble, "_wait_any", fake_wait_any)
-    states, battery = [], []
-    link = ble.ControllerLink(lambda d: None, lambda s, e: states.append(s), battery.append)
-    asyncio.run(asyncio.wait_for(link.run(ADDR, stop), 2))
-    assert len(seen) == 1 and seen[0].address == ADDR
-    assert seen[0].details["path"] == "/org/bluez/hci0/dev_AA"
-    assert "connected" in states and battery == [98]
 
+def test_pair_fails_when_bonding_does_not_stick(monkeypatch):
+    with pytest.raises(ble.PairError) as exc:
+        do_pair(monkeypatch, [ADDR], _known((ADDR, PATH, False, False)))
+    assert str(exc.value) == ble.PAIR_INCOMPLETE
+
+
+def test_pair_never_trusts_a_remembered_or_connected_device(monkeypatch):
+    # Old behaviour picked a BlueZ-connected or remembered controller without a scan hit.
+    known = _known((ADDR, PATH, True, True))
+    with pytest.raises(ble.PairError):
+        do_pair(monkeypatch, [], known)
+
+
+# --- BlueZ access ----------------------------------------------------------
 
 def test_known_devices_never_raises_without_bluez(monkeypatch):
     class Boom:
@@ -164,33 +256,6 @@ def test_known_devices_never_raises_without_bluez(monkeypatch):
 
     monkeypatch.setattr(ble, "MessageBus", Boom)
     assert asyncio.run(ble.known_devices()) == []
-
-
-def test_find_scans_first_when_known_controller_not_connected(monkeypatch):
-    # A remembered-but-absent (or old) controller must not win over the one the user holds.
-    class Scanner:
-        @staticmethod
-        async def find_device_by_filter(match, timeout, service_uuids):
-            class D:
-                address = "11:22:33:44:55:66"
-            return D()
-
-    monkeypatch.setattr(ble, "known_devices", _known((ADDR, "/org/bluez/hci0/dev_AA", False)))
-    monkeypatch.setattr(ble, "BleakScanner", Scanner)
-    link = ble.ControllerLink(lambda d: None, lambda s, e: None, lambda p: None)
-    assert asyncio.run(link.find(1)) == "11:22:33:44:55:66"
-
-
-def test_find_falls_back_to_known_when_scan_finds_nothing(monkeypatch):
-    class Scanner:
-        @staticmethod
-        async def find_device_by_filter(match, timeout, service_uuids):
-            return None
-
-    monkeypatch.setattr(ble, "known_devices", _known((ADDR, "/org/bluez/hci0/dev_AA", False)))
-    monkeypatch.setattr(ble, "BleakScanner", Scanner)
-    link = ble.ControllerLink(lambda d: None, lambda s, e: None, lambda p: None)
-    assert asyncio.run(link.find(1)) == ADDR
 
 
 def test_known_devices_bounds_the_bus_connect(monkeypatch):

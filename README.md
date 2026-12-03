@@ -25,11 +25,11 @@ keyboard through `/dev/uinput`.
 ## Install
 
 Install a tagged release from a git clone, so you run exactly the code you
-checked. Replace `v0.2.3` with the
+checked. Replace `v0.2.4` with the
 [latest release](https://github.com/SmokingGNU83/OmarchyDaydream/releases):
 
 ```
-git clone --branch v0.2.3 --depth 1 https://github.com/SmokingGNU83/OmarchyDaydream.git
+git clone --branch v0.2.4 --depth 1 https://github.com/SmokingGNU83/OmarchyDaydream.git
 cd OmarchyDaydream
 git rev-parse HEAD
 ```
@@ -74,12 +74,24 @@ settings are kept.
 
 ## First pairing
 
-1. Hold **Home** on the controller until it wakes.
-2. Open the bar menu and click **Pair controller**.
+1. Make sure no other Daydream controller nearby is awake.
+2. Hold **Home** on the controller until it wakes.
+3. Open the bar menu and click **Pair controller**.
 
-The widget shows **Connected** and the controller's address is saved. After
-that it reconnects by itself when you press a button to wake it. **Forget**
-clears the saved controller.
+Pairing bonds the controller with this computer: BlueZ stores an encryption
+key for it, and the controller's address is saved. The widget shows
+**Connected**. After that it reconnects by itself when you press a button to
+wake it. **Forget** clears the saved controller.
+
+Only a bonded controller is ever used. Every later connection has to encrypt
+with the stored key before any button press or movement reaches your mouse or
+keyboard, so a device that only copies the controller's address is refused.
+If more than one controller is advertising when you click **Pair**, pairing
+stops and asks you to turn the others off. If the bond is lost (for example
+after removing the controller in Bluetooth settings), the widget says so and
+waits until you pair again. The Daydream has no screen or keypad, so the
+first pairing can't be confirmed with a code: pair it in a place where no
+one else is trying to pair a controller at the same time.
 
 ## Which button is which
 
